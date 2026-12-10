@@ -1,0 +1,81 @@
+# 3D Character & Mocap Pipeline
+
+A 100% free, end-to-end **2D-to-3D game character pipeline** runnable inside AI assistant environments (Gemini Skills, Claude Code, etc.) or locally on your own PC (**Windows, macOS, Linux** — CPU or NVIDIA CUDA GPU) using **Blender 4.2 LTS**, with **no paid DCC software** and **no mandatory API keys**.
+
+![Example Character QA Sheet](docs/obsidian_knight_qa_sheet.png)
+
+## What's Included
+
+- **Concept to 3D Mesh (4 Free Paths)**: 4-view orthographic turnaround + choice of free browser Image-to-3D (Hunyuan3D / Tripo / Meshy), local NVIDIA GPU `Hunyuan3D-2.1`, optional free Hugging Face token, or CC0 meshes.
+- **Mixamo FBX Mocap Retargeting (`scripts/retarget_mixamo.py`)**:
+  - Automatic T-pose to A-pose arm compensation (prevents torso clipping)
+  - Automatic weapon-hand mirroring (`mirror_x: "auto"`)
+  - Off-axis yaw zeroing (`rezero_yaw`) and size-scaled Walk pendulum tuning
+  - Smooth loop closure vs. full floor collapse on `Die`
+- **Verlet Cloth & Tail Physics Baking**: Optional headless Blender bake for capes, robes, and tails.
+- **Interactive 3D Weapon Socket & Transform Tuner (`assets/weapon_socket_tuner_template.html` + `scripts/build_socket_tuner.py`)**:
+  - Drag-and-drop any rigged character `.glb` and weapon `.glb` in your browser (or pre-embed them into a single shareable HTML file)
+  - Live animation playback (`Idle`, `Walk`, `Attack`, `Slam`, `Hit`, `Die`) with timeline scrubber and speed control
+  - Direct mouse-drag weapon translation (`W` / `G`), **3D spherical rotation gizmo (`R`)**, scale control, and one-click copy of exact `bone`, `position`, `rotationDeg/Rad (XZY)`, `quaternion`, and `scale`
+- **Meshopt / WebP Compression & `<50ms` GLB Contract Gate (`scripts/validate_glb_contract.js`)**: Automated check for required clips, bones, active rotation channels, and clean action names.
+
+## Repository Structure
+
+```text
+├── SKILL.md                                   # AI Agent Skill definition & 6-stage workflow
+├── references/
+│   └── usage_guide.md                         # Turnaround prompts, GPU setup, Mixamo & Three.js guide
+├── scripts/
+│   ├── run_local_pipeline.py                  # One-command local PC runner (Win/macOS/Linux)
+│   ├── retarget_mixamo.py                     # Headless Blender 4.2 Mixamo retarget + Verlet bake
+│   ├── build_socket_tuner.py                  # Single-file interactive 3D Weapon Socket Tuner builder
+│   └── validate_glb_contract.js               # Zero-dependency <50ms GLB contract validator
+├── assets/
+│   └── weapon_socket_tuner_template.html      # Standalone browser 3D Weapon Socket & Transform Tuner
+└── docs/
+    └── obsidian_knight_qa_sheet.png           # Sample rendered QA contact sheet
+```
+
+## Quick Start (Local PC)
+
+### 1. Prerequisites
+
+- **Blender 4.2 LTS+** (`blender --version`)
+- **Python 3.10+** & **Node.js 18+**
+- **glTF-Transform CLI**: `npm install -g @gltf-transform/cli`
+- Free **Mixamo** account (`https://www.mixamo.com`) for `.fbx` mocap clips (`Without Skin`, `30 fps`, `Keyframe Reduction: none`)
+
+### 2. Run the Full Retarget + Physics + Optimize + QA Pipeline
+
+```bash
+python scripts/run_local_pipeline.py \
+  --input-glb ./character_rigged.glb \
+  --config ./clips_config.json \
+  --output-glb ./out/character_final.glb \
+  --jiggle-bones cape_01,cape_02,cape_03 \
+  --required-clips Idle,Walk,Attack,Slam,Hit,Die
+```
+
+### 3. Tune Weapon Placement Interactively in 3D
+
+Open `assets/weapon_socket_tuner_template.html` directly in any browser and drag-and-drop your `.glb` files, or pre-bundle them into a single HTML file:
+
+```bash
+python scripts/build_socket_tuner.py \
+  --char-glb ./out/character_final.glb \
+  --weapon-glb ./out/weapon.glb \
+  --output-html ./out/weapon_socket_tuner.html \
+  --prepare-web
+```
+
+- **Move weapon**: Press `W` or `G` and drag the weapon directly (or use the XYZ arrows)
+- **Rotate weapon**: Press `R` to show the 3D spherical rotation guide and drag with your mouse
+- **Copy coordinates**: Click **Copy** to grab exact bone-local `position`, `rotation (XZY)`, `quaternion`, and `scale` for Three.js, Unity, Godot, or Unreal
+
+## Using as an AI Skill
+
+Import this repository (or `SKILL.md` + `scripts/` + `references/` + `assets/`) directly into your AI assistant's Skills Manager, then ask it to create, rig, retarget, or align weapons for any 3D game character.
+
+## License
+
+MIT — free for personal and commercial game projects.

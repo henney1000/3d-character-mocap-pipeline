@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+node_modules/
+*.blend1
+.DS_Store
+out/
+tmp/
