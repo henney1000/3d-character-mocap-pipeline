@@ -55,7 +55,30 @@ python scripts/run_local_pipeline.py \
   --required-clips Idle,Walk,Attack,Slam,Hit,Die
 ```
 
-For local NVIDIA GPU Image-to-3D (`--hunyuan-mode local --low-vram`), see Section 1B of `references/usage_guide.md`.
+One-line 3D PBR mesh generation directly from your PC (auto-cleans background to `1024x1024` RGBA):
+
+```bash
+# Option A: Local NVIDIA GPU (Hunyuan3D-2.1 native 2K PBR, unlimited & offline)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode local --low-vram \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_pbr_raw.glb
+
+# Option B: Cloud HF ZeroGPU from your PC (no local GPU needed)
+export HF_TOKEN=hf_xxxxx   # Windows CMD: set HF_TOKEN=hf_xxxxx
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode hf \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_pbr_raw.glb
+
+# Option C: Fast ~30s TRELLIS fallback (single or 4-view --mv-images)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode trellis \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_trellis_raw.glb
+```
+
+For full local NVIDIA GPU setup (`Hunyuan3D-2.1` / `2.0`), see Section 1B of `references/usage_guide.md`.
 
 ## Quick-Start Workflow (End-to-End)
 
@@ -65,11 +88,13 @@ Follow these 6 stages in order for any new or existing 3D character:
 
 If the user has not yet attached a `.glb`/`.fbx` or provided `HF_TOKEN`, ask them to choose Option 1 (free browser Image-to-3D), Option 2 (local PC GPU Hunyuan3D), Option 3 (`HF_TOKEN` automated Hunyuan3D), or Option 4 (CC0 / existing mesh) before building any 3D geometry. If they want a brand-new character, generate the Stage 1 4-view turnaround first and then pause right after Stage 1 to confirm the 3D mesh path.
 
-### Stage 1: Concept & 4-View Turnaround (Skip if Using Option 4)
+### Stage 1: 3D-Ready Concept Image (Skip if Using Option 4)
 
-1. Generate a 4-view orthographic character sheet (Front, Back, Left, Right) in Gemini with a **neutral, symmetrical A-pose** (arms angled 35-45 degrees down, feet slightly apart), flat high-contrast background, and even shadowless lighting.
-2. Keep weapons **out of the hands** in the turnaround sheet; build or import handheld weapons as separate `.glb` props attached to hand sockets at runtime.
-3. If the user has not yet confirmed the 3D mesh source (or chose Option 1 or 2), **stop here**, show the 4-view turnaround, and wait for the `.glb` (or `HF_TOKEN`) before continuing to Stage 2.
+1. **For single-view PBR generators (`Hunyuan3D-2.1`, Tripo, Meshy — Recommended):** Generate a **single standalone 1:1 square front-facing full-body sculpt render** on a **pure solid white (`#FFFFFF`) background** with zero floor and zero ground shadow. Do **NOT** crop a 4-panel sheet on `#808080` grey for `Hunyuan3D-2.1` (panel crops halve pixel density and mid-grey backgrounds cause `rembg` to hallucinate a flat floor slab).
+2. **Design for crisp 3D & PBR reconstruction:** Use a **clean symmetric 35–45° A-pose** with empty open hands slightly separated from the hips, feet shoulder-width apart, sculpted cloth folds, high-contrast material separation (matte cloth vs. oiled leather vs. metallic trim), and accessories firmly seated against the waist/body (avoid hair-thin floating threads). Keep all handheld or back-strapped weapons **out of the body image**; build weapons as separate `.glb` props attached to sockets at runtime.
+3. **For multi-view generators (`TRELLIS` multi-view, `Hunyuan3D-2mv`) or manual modeling:** Generate a 4-view orthographic turnaround sheet (Front, Back, Left, Right) on pure `#FFFFFF` white background, then split and keep only the largest foreground component per panel.
+4. **Automatic RGBA Pre-Cutout (`check_box_rembg=False`):** Before sending any concept image to `Hunyuan3D-2.1` or `TRELLIS`, run `scripts/run_local_pipeline.py` (which automatically strips uniform white/grey backgrounds into a centered `1024x1024` transparent RGBA PNG and passes `check_box_rembg=False`).
+5. If the user has not yet confirmed the 3D mesh source (or chose Option 1 or 2), **stop here**, show the 3D-ready concept image, and wait for the `.glb` (or `HF_TOKEN`) before continuing to Stage 2.
 
 ### Stage 2: 3D Mesh, Rig & True Scale Measurement
 

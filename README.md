@@ -79,3 +79,30 @@ Import this repository (or `SKILL.md` + `scripts/` + `references/` + `assets/`) 
 ## License
 
 MIT — free for personal and commercial game projects.
+
+## 3D-Ready Concept Image & One-Line PC Generation
+
+For the sharpest **Hunyuan3D-2.1** native 2K PBR output, use a **single standalone 1:1 front full-body sculpt render on a pure `#FFFFFF` white background** (zero floor, zero shadow, zero weapons on the body, symmetric 35–45° A-pose, high-contrast sculpted folds and materials).
+
+`scripts/run_local_pipeline.py` now automatically cleans uniform white/grey backgrounds into a centered `1024x1024` transparent RGBA cutout (and passes `check_box_rembg=False` so `rembg` never creates a grey floor slab):
+
+```bash
+# 1) Local NVIDIA CUDA GPU (Hunyuan3D-2.1 native 2K PBR, unlimited & offline)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode local --low-vram \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_pbr_raw.glb
+
+# 2) From your PC via Hugging Face ZeroGPU (no local GPU required)
+export HF_TOKEN=hf_xxxxx   # Windows CMD: set HF_TOKEN=hf_xxxxx
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode hf \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_pbr_raw.glb
+
+# 3) Fast ~30s TRELLIS fallback (single or 4-view --mv-images)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode trellis \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_trellis_raw.glb
+```
