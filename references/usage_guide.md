@@ -25,40 +25,100 @@ This reference provides copy-paste prompts, Mixamo clip recommendations, full `c
 
 ### Path B-GPU: Local PC With NVIDIA CUDA GPU (0 API Keys, Unlimited, Offline)
 
-If you have a local PC with an NVIDIA GPU (12GB+ VRAM recommended, or 8GB VRAM with `--low-vram`), you can run **Hunyuan3D-2 / 2.1**, **Blender 4.2**, **Verlet jiggle baking**, and **GLB QA** 100% offline with zero ZeroGPU quotas:
+Local GPU requirements differ sharply between **Hunyuan3D-2.1** (3.3B Shape + 2B native PBR Paint) and **Hunyuan3D-2mv / 2.0** (1.1B Shape + RGB Albedo Paint). Match your PC hardware to the right branch below to avoid CUDA OOM errors.
 
-1. Install PyTorch with CUDA and Tencent Hunyuan3D-2 once in a Python 3.10/3.11 virtual environment:
+#### 1. Recommended PC Environment for `Hunyuan3D-2.1` (Native 2K PBR)
+
+- **GPU VRAM (NVIDIA CUDA required)**:
+  - **Optimal (No Offload)**: **32 GB+ VRAM** (RTX 5090 / A100 40–80GB) — runs Shape (`~10 GB`) + PBR Paint (`~21 GB`) resident together (`~29 GB` peak).
+  - **Recommended Practical Minimum**: **24 GB VRAM** (RTX 3090 / RTX 4090 / A5000 / Colab L4) with `--low-vram` — runs Shape (`10 GB`), frees VRAM (`del shape_pipeline; torch.cuda.empty_cache()`), then loads Paint (`21 GB`).
+  - **12–16 GB VRAM** (RTX 3060 12GB / 4070 / 4070 Ti Super): Can run `Hunyuan3D-2.1` **Shape only** (`10 GB`), but **OOMs on 2.1 PBR Paint (`21 GB`)**. Use Cloud HF ZeroGPU / Colab L4 for 2.1 Paint, or switch to `Hunyuan3D-2mv` locally.
+  - **8 GB VRAM** (RTX 3070 / 4060 8GB): **Cannot run `Hunyuan3D-2.1` Paint locally** (OOM). Use `Hunyuan3D-2mv` locally (Section 2 below) or Cloud HF ZeroGPU / Colab Pro.
+- **System RAM**: **32 GB minimum** (64 GB recommended when offloading between Shape and Paint).
+- **OS, CUDA & Tooling**:
+  - **OS**: Windows 10/11 (64-bit) or Linux (Ubuntu 22.04+ recommended).
+  - **GPU Vendor**: **NVIDIA CUDA only** (CUDA 12.1–12.4). AMD ROCm, Intel Arc, and Apple Silicon MPS are not supported by the `custom_rasterizer` / `mesh_painter` CUDA extensions.
+  - **Python / PyTorch**: Python `3.10` or `3.11` + PyTorch `2.3+` (`cu121` or `cu124`).
+  - **C++ Build Tools**: Visual Studio Build Tools (MSVC) on Windows, or `g++` + `ninja` + CUDA Toolkit (`nvcc`) on Linux to compile `custom_rasterizer`.
+  - **Disk Space**: **~35–45 GB free SSD space** for `Hunyuan3D-2.1` weights and cache.
+- **Input Rules**: Single standalone `1:1` front-facing full-body image (`1024x1024` transparent RGBA, `check_box_rembg=False`, clean T-pose or 35–45° A-pose, no held weapons).
 
 ```bash
-git clone https://github.com/Tencent/Hunyuan3D-2.git
+# Install Hunyuan3D-2.1 (24GB+ VRAM NVIDIA PC)
+git clone https://github.com/tencent-hunyuan/Hunyuan3D-2.1.git
+cd Hunyuan3D-2.1
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements.txt
+# Build custom_rasterizer (requires nvcc + C++ compiler)
+cd hy3dpaint/custom_rasterizer && pip install -e . && cd ../..
+
+# Run Hunyuan3D-2.1 locally
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode local --hunyuan-version 2.1 --low-vram \
+  --front-image ./hero_3d_ready.png \
+  --output-glb ./out/hero_pbr_raw.glb
+```
+
+#### 2. Fallback PC Environment When 2.1 Cannot Run: `Hunyuan3D-2mv` / `2.0` (8–12 GB VRAM)
+
+If your PC has **8 GB to 16 GB VRAM** (such as an **RTX 3070 8GB**, RTX 4060 8GB, or RTX 3060 12GB), use **`Hunyuan3D-2mv` (`Hunyuan3D-2` repo)** locally for unlimited offline generation:
+
+- **VRAM & Hardware Requirements**:
+  - **8 GB VRAM (RTX 3070 / 4060 8GB)**:
+    - `Hunyuan3D-2mv` Shape (1.1B params) uses **~6 GB VRAM** and runs smoothly.
+    - Adding Texture Paint natively needs **~12 GB VRAM**; on 8 GB cards you **must** pass `--low-vram`, unload the Shape pipeline (`torch.cuda.empty_cache()`) before loading the Paint pipeline, enable CPU offload, and keep `octree_resolution=256`, `num_chunks=8000` (raising `octree_resolution` to `384`/`512` triggers OOM).
+  - **12–16 GB VRAM (RTX 3060 12GB / 4070)**: Runs both `2mv` Shape + Paint comfortably without heavy CPU offload.
+  - **System RAM / Disk**: **16–32 GB RAM**, **~20–25 GB free SSD space**, NVIDIA CUDA 12.1+, Python 3.10/3.11, C++ compiler for `custom_rasterizer` / `differentiable_renderer`.
+- **Quality & Workflow Constraints vs. `Hunyuan3D-2.1`**:
+  1. **No Native PBR Metallic/Roughness Maps**: `Hunyuan3D-2mv` / `2.0` generates **RGB Albedo (BaseColor) only** — it does **not** output native Metallic or Roughness maps like 2.1. For metallic armor, weapons, or bronze bells, author or bake roughness/metallic values in Blender before export.
+  2. **Strict 4-View Orthographic Consistency Required**: `2mv` expects 4 matched views (`front`, `back`, `left`, `right`) with identical character height, T/A-pose arm angle, and clean transparent/white background. Mismatched limb angles or heights across views cause double-limb artifacts or seam blurring.
+  3. **Geometry Trade-off**: 1.1B shape parameters yield slightly softer micro-sculpting on faces/hands than 2.1's 3.3B model, **but** 4-view conditioning gives stronger back/side silhouette fidelity when the character has a specific back design.
+  4. **Never Use Public `tencent/Hunyuan3D-2mv` HF Space**: The hosted Space currently fails in its paint stage (`Unknown format for load: ply`). Always run `2mv` locally on your GPU PC.
+
+```bash
+# Install Hunyuan3D-2 / 2mv (8-16GB VRAM NVIDIA PC)
+git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git
 cd Hunyuan3D-2
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 pip install -r requirements.txt
 pip install -e .
+
+# Run Hunyuan3D-2mv locally with 4-view turnaround (8GB VRAM safe with --low-vram)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode local --hunyuan-version 2.0 --low-vram \
+  --front-image ./views/front.png \
+  --mv-images ./views/front.png,./views/back.png,./views/left.png,./views/right.png \
+  --output-glb ./out/hero_2mv_raw.glb
 ```
 
-2. Generate a sculpted PBR `.glb` locally on your GPU from your front A-pose image:
+3. After rigging (in Blender or Mixamo Auto-Rigger), run Mixamo retargeting + Verlet physics + Meshopt/WebP + contract validation in one cross-platform command (Windows PowerShell, macOS, or Linux — runs on CPU, no NVIDIA GPU needed):
 
 ```bash
-python scripts/run_local_pipeline.py   --hunyuan-mode local   --low-vram   --front-image ./views/front.png   --config ./clips_config.json   --output-glb ./out/knight_final.glb
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode skip \
+  --input-glb ./knight_rigged.glb \
+  --config ./clips_config.json \
+  --output-glb ./out/knight_final.glb \
+  --jiggle-bones cape_01,cape_02,cape_03 \
+  --jiggle-addon-dir ./blender_scripts \
+  --required-clips Idle,Walk,Attack,Slam,Hit,Die
 ```
 
-3. After rigging (in Blender or Mixamo Auto-Rigger), run Mixamo retargeting + Verlet physics + Meshopt/WebP + contract validation in one cross-platform command (Windows PowerShell, macOS, or Linux):
-
-```bash
-python scripts/run_local_pipeline.py   --hunyuan-mode skip   --input-glb ./knight_rigged.glb   --config ./clips_config.json   --output-glb ./out/knight_final.glb   --jiggle-bones cape_01,cape_02,cape_03   --jiggle-addon-dir ./blender_scripts   --required-clips Idle,Walk,Attack,Slam,Hit,Die
-```
-
-### Path C: Optional Free Hugging Face Token (`HF_TOKEN`) for Automation
+### Path C: Optional Free Hugging Face Token (`HF_TOKEN`) & ZeroGPU Quota Rules
 
 1. Create a free account at `https://huggingface.co`, go to **Settings -> Access Tokens**, and create a free **Read** token.
-2. Export it in your shell or pass it when running automated Space inference:
+2. Export it in your shell or pass it when running automated Space inference (never commit tokens to git or logs):
 
 ```bash
 export HF_TOKEN="hf_your_free_read_token_here"
 ```
 
-3. If you hit daily free ZeroGPU quota limits on Hugging Face Spaces, switch directly to Path B (browser UI) or Path A (CC0 mesh) without changing any downstream retargeting or QA steps.
+3. **Important ZeroGPU Quota Rules for `tencent/Hunyuan3D-2.1`**:
+   - Free HF accounts receive **300s/day of ZeroGPU quota per account** (NOT per token — generating a second token on the same account shares the exact same remaining seconds).
+   - `tencent/Hunyuan3D-2.1` (`/generation_all`) requires **`>= 270s` remaining** before starting (actual generation takes ~110–140s), meaning **1 free HF account can run `Hunyuan3D-2.1` strictly once per 24 hours** (even though ~180s remains after run #1).
+   - Logged-out (incognito) browser sessions have `<270s` anonymous quota and will prompt for Sign-In / HF PRO.
+   - Lighter Spaces such as `trellis-community/TRELLIS` only request ~30–60s per run (5–8 runs/day free), which is why older/lighter models allow multiple runs per day while `Hunyuan3D-2.1` allows 1.
+   - If you hit the daily quota, do **not** silently fall back to primitives or lower-quality models: either use a different HF account, upgrade to HF PRO (40 min/day ZeroGPU), run on Google Colab Pro (L4 24GB / A100), use free web credits on Tripo3D / Meshy, or switch to local `Hunyuan3D-2mv` (Path B-GPU).
 
 ## 2. Mixamo Download Guide & Recommended Free Clips
 

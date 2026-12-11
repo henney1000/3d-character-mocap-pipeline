@@ -12,7 +12,7 @@ For full copy-paste examples (Gemini turnaround prompts, local GPU PC setup, Mix
 
 1. **ALWAYS ask the user which 3D mesh source to use before attempting Stage 2**, unless the user has already attached a `.glb`/`.fbx` mesh or already provided `HF_TOKEN` in their request:
    - **Option 1 (0 API keys, Free Browser Image-to-3D)**: Gemini generates the Stage 1 4-view orthographic turnaround first, then pauses so the user can upload it to the free **Hunyuan3D / Tripo / Meshy** web UI in their browser and attach the resulting high-detail `.glb` back into chat.
-   - **Option 2 (0 API keys, Local PC NVIDIA GPU - Unlimited & Offline)**: Run `Hunyuan3D-2` / `Hunyuan3D-2.1` locally on your own GPU PC (8-12GB+ VRAM) via `scripts/run_local_pipeline.py --hunyuan-mode local` with zero quotas and zero cloud tokens.
+   - **Option 2 (0 API keys, Local PC NVIDIA GPU - Unlimited & Offline)**: Run `Hunyuan3D-2.1` (**24GB+ VRAM** recommended; 10GB Shape / 21GB PBR Paint / ~29GB combined) or fallback **`Hunyuan3D-2mv` / `2.0`** (**8–12GB VRAM**, e.g., RTX 3070 8GB with `--low-vram`) locally via `scripts/run_local_pipeline.py --hunyuan-mode local` with zero quotas and zero cloud tokens.
    - **Option 3 (Optional Free `HF_TOKEN`, One-Click Cloud Automation)**: The user provides a free Hugging Face Read token (`HF_TOKEN`) so Gemini can call `Hunyuan3D-2.1` automatically from the 4-view turnaround.
    - **Option 4 (0 API keys, CC0 or Existing Mesh)**: The user attaches or selects a free CC0 humanoid/creature `.glb`/`.fbx` (Poly Pizza, Quaternius, Sketchfab CC0) to skip Image-to-3D and go straight to rigging, Mixamo retargeting, Verlet physics, and optimization.
 2. **NEVER silently fall back to procedural Blender primitive shapes (cubes, cylinders, spheres) without explicit user approval.** Primitive blockouts do not match sculpted game-character quality. If Image-to-3D fails or hits a ZeroGPU quota limit at any point, **stop immediately**, report the exact error, show the Stage 1 4-view turnaround, and ask the user to pick Option 1, 2, 3, or 4.
@@ -58,27 +58,45 @@ python scripts/run_local_pipeline.py \
 One-line 3D PBR mesh generation directly from your PC (auto-cleans background to `1024x1024` RGBA):
 
 ```bash
-# Option A: Local NVIDIA GPU (Hunyuan3D-2.1 native 2K PBR, unlimited & offline)
+# Option A-1: Local 24GB+ VRAM NVIDIA GPU (Hunyuan3D-2.1 native 2K PBR, unlimited & offline)
 python scripts/run_local_pipeline.py \
-  --hunyuan-mode local --low-vram \
+  --hunyuan-mode local --hunyuan-version 2.1 --low-vram \
   --front-image ./hero_3d_ready.png \
   --output-glb ./out/hero_pbr_raw.glb
 
-# Option B: Cloud HF ZeroGPU from your PC (no local GPU needed)
+# Option A-2: Local 8-12GB VRAM NVIDIA GPU (RTX 3070/4060/3060 12GB -> Hunyuan3D-2mv / 2.0)
+python scripts/run_local_pipeline.py \
+  --hunyuan-mode local --hunyuan-version 2.0 --low-vram \
+  --front-image ./views/front.png \
+  --mv-images ./views/front.png,./views/back.png,./views/left.png,./views/right.png \
+  --output-glb ./out/hero_2mv_raw.glb
+
+# Option B: Cloud HF ZeroGPU from your PC (no local GPU needed; 1 run/24h per free HF account)
 export HF_TOKEN=hf_xxxxx   # Windows CMD: set HF_TOKEN=hf_xxxxx
 python scripts/run_local_pipeline.py \
   --hunyuan-mode hf \
   --front-image ./hero_3d_ready.png \
   --output-glb ./out/hero_pbr_raw.glb
 
-# Option C: Fast ~30s TRELLIS fallback (single or 4-view --mv-images)
+# Option C: Fast ~30s TRELLIS fallback (single or 4-view --mv-images; 5-8 runs/day free)
 python scripts/run_local_pipeline.py \
   --hunyuan-mode trellis \
   --front-image ./hero_3d_ready.png \
   --output-glb ./out/hero_trellis_raw.glb
 ```
 
-For full local NVIDIA GPU setup (`Hunyuan3D-2.1` / `2.0`), see Section 1B of `references/usage_guide.md`.
+### Hardware & Model Selection Matrix (`Hunyuan3D-2.1` vs. `2mv` / Cloud)
+
+| Environment / GPU VRAM | Recommended Model & Mode | Texture / Output | Key Constraints & Rules |
+| :--- | :--- | :--- | :--- |
+| **Local 32GB+ VRAM** (RTX 5090 / A100) | `Hunyuan3D-2.1` (`--hunyuan-mode local`) | Native 2K PBR (Albedo + Metallic + Roughness) | Full Shape (10GB) + Paint (21GB) resident (~29GB); single-view 1:1 RGBA input; 32GB+ RAM, CUDA 12.1+. |
+| **Local 24GB VRAM** (RTX 3090 / 4090 / L4) | `Hunyuan3D-2.1` (`--hunyuan-mode local --low-vram`) | Native 2K PBR | Unload Shape (`torch.cuda.empty_cache()`) before Paint; 32GB+ RAM, 45GB SSD, C++ Build Tools for `custom_rasterizer`. |
+| **Local 12–16GB VRAM** (RTX 3060 12GB / 4070) | `Hunyuan3D-2mv` / `2.0` (`--hunyuan-version 2.0`) | RGB Albedo only (no native Metallic/Roughness) | 2.1 Paint (21GB) OOMs; `2mv` full Shape+Paint fits natively (~12GB). Needs 4 strictly consistent orthographic views. |
+| **Local 8GB VRAM** (RTX 3070 / 4060 8GB) | `Hunyuan3D-2mv` (`--hunyuan-version 2.0 --low-vram`) | RGB Albedo only | 2.1 OOMs; `2mv` Shape uses ~6GB VRAM. Must unload Shape before Paint + CPU offload (`octree=256`, `chunks=8000`). Author metallic/roughness in Blender. |
+| **No GPU / AMD / Mac** (Cloud Free) | `tencent/Hunyuan3D-2.1` (`--hunyuan-mode hf`) | Native 2K PBR | **Per-account** 300s/day ZeroGPU cap; `/generation_all` requires `>=270s` remaining -> **strictly 1 run/24h per free HF account** (new tokens on same account share quota; logged-out web UI fails). |
+| **Cloud Fast Fallback** (Quota hit) | `trellis-community/TRELLIS` or Tripo/Meshy web | RGB Albedo (softer detail) | ~30s/run (5–8/day free on HF); never silently substitute without user approval. Do NOT use public `tencent/Hunyuan3D-2mv` HF Space (paint-stage `.ply` error). |
+
+For full local NVIDIA GPU installation, OS/CUDA requirements, and `2.1` vs `2mv` troubleshooting, see Section 1B of `references/usage_guide.md`.
 
 ## Quick-Start Workflow (End-to-End)
 

@@ -106,3 +106,15 @@ python scripts/run_local_pipeline.py \
   --front-image ./hero_3d_ready.png \
   --output-glb ./out/hero_trellis_raw.glb
 ```
+
+## Local PC Hardware & Fallback Matrix (`Hunyuan3D-2.1` vs. `2mv`)
+
+| GPU / Environment | Model & Mode | Output | Key Constraints |
+| :--- | :--- | :--- | :--- |
+| **RTX 5090 / A100 (32GB+ VRAM)** | `Hunyuan3D-2.1` local | Native 2K PBR (Albedo + Metallic + Roughness) | Shape (10GB) + Paint (21GB) resident (~29GB); 32GB+ RAM, CUDA 12.1+, C++ Build Tools, ~45GB SSD. |
+| **RTX 3090 / 4090 / L4 (24GB VRAM)** | `Hunyuan3D-2.1` local (`--low-vram`) | Native 2K PBR | Unload Shape before Paint (`empty_cache()`); 32GB+ RAM. |
+| **RTX 3060 12GB / 4070 (12–16GB VRAM)** | `Hunyuan3D-2mv` (`--hunyuan-version 2.0`) | RGB Albedo only | 2.1 Paint (21GB) OOMs; `2mv` fits natively (~12GB). Requires 4 consistent orthographic views. |
+| **RTX 3070 / 4060 (8GB VRAM)** | `Hunyuan3D-2mv` (`--hunyuan-version 2.0 --low-vram`) | RGB Albedo only | 2.1 OOMs; `2mv` Shape uses ~6GB. Unload Shape before Paint + CPU offload (`octree=256`, `chunks=8000`); author Metallic/Roughness in Blender. |
+| **No Local GPU (Cloud Free)** | `tencent/Hunyuan3D-2.1` (`--hunyuan-mode hf`) | Native 2K PBR | 300s/day **per HF account**; `/generation_all` checks `>=270s` -> **1 run/24h per free account** (same-account tokens share quota). |
+
+See `references/usage_guide.md` (Section 1, Path B-GPU & Path C) for full CUDA installation commands, CPU offload rules, and ZeroGPU quota details.
