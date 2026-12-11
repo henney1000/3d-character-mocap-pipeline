@@ -1,44 +1,56 @@
 #!/usr/bin/env python3
-"""Cross-platform Local PC Runner (Windows / macOS / Linux, NVIDIA GPU or CPU)
+"""Cross-platform Runner (Gemini Sandbox / Windows / macOS / Linux, NVIDIA GPU or CPU)
 for the 3D Character & Mocap Pipeline.
 
-Runs the full local workflow in one command:
-  1. Automatic 3D-Ready Image Pre-Processing (clean RGBA 1024x1024 cutout so rembg
-     never hallucinates a grey floor plane)
+Runs the full workflow in one command:
+  1. Automatic 3D-Ready Image Pre-Processing (clean 1024x1024 RGBA cutout with alpha-noise
+     trimming so rembg never hallucinates a grey floor plane)
   2. Optional 3D PBR mesh generation:
-     - --hunyuan-mode local   : Runs local Hunyuan3D-2.1 / 2.0 on your NVIDIA CUDA GPU (unlimited, offline, 0 API keys)
-     - --hunyuan-mode hf      : Calls tencent/Hunyuan3D-2.1 HF Space (uses HF_TOKEN env var, auto RGBA cutout)
-     - --hunyuan-mode trellis : Calls trellis-community/TRELLIS (~30s fast fallback, supports single or --mv-images)
+     - --hunyuan-mode hf      : Calls tencent/Hunyuan3D-2.1 HF Space (auto token prefix fix,
+                                pre-flight account check, clear ZeroGPU quota guidance)
+     - --hunyuan-mode local   : Runs local Hunyuan3D-2.1 (24GB+ VRAM) or Hunyuan3D-2mv / 2.0
+                                (8-12GB VRAM, supports 4-view --mv-images) with automatic
+                                VRAM guard & CPU offload
+     - --hunyuan-mode trellis : Calls trellis-community/TRELLIS (~30s fast fallback, single or 4-view)
      - --hunyuan-mode skip    : Uses an existing or CC0 --input-glb directly for Mixamo retargeting
   3. Mixamo FBX retargeting + optional Verlet jiggle physics + Meshopt/WebP via Blender 4.2
   4. Zero-dependency <50ms GLB contract validation via Node.js
+  5. Optional one-step Interactive 3D Weapon Socket Tuner HTML build (--tuner-html)
 
-Quick Examples (Windows / macOS / Linux):
-  # A) Generate 2K PBR GLB locally on your NVIDIA GPU (unlimited, offline):
-  python scripts/run_local_pipeline.py \
-    --hunyuan-mode local \
-    --front-image ./hero_3d_ready.png \
-    --output-glb ./out/hero_pbr_raw.glb \
-    --low-vram
-
-  # B) Generate 2K PBR GLB from your PC via Hugging Face ZeroGPU (no local GPU needed):
-  set HF_TOKEN=hf_xxxxx   # (macOS/Linux: export HF_TOKEN=hf_xxxxx)
+Quick Examples:
+  # A) Cloud Free via Hugging Face ZeroGPU (works in Gemini sandbox or any PC with no GPU):
+  export HF_TOKEN=hf_xxxxx   # Windows CMD: set HF_TOKEN=hf_xxxxx
   python scripts/run_local_pipeline.py \
     --hunyuan-mode hf \
     --front-image ./hero_3d_ready.png \
     --output-glb ./out/hero_pbr_raw.glb
 
-  # C) Retarget Mixamo FBX clips + bake jiggle physics + Meshopt/WebP + QA check:
+  # B) Local NVIDIA GPU (8GB RTX 3070/4060 -> 4-view Hunyuan3D-2mv with --low-vram):
+  python scripts/run_local_pipeline.py \
+    --hunyuan-mode local --hunyuan-version 2.0 --low-vram \
+    --front-image ./views/front.png \
+    --mv-images ./views/front.png,./views/back.png,./views/left.png,./views/right.png \
+    --output-glb ./out/hero_2mv_raw.glb
+
+  # C) Local 24GB+ NVIDIA GPU (Hunyuan3D-2.1 native 2K PBR, unlimited & offline):
+  python scripts/run_local_pipeline.py \
+    --hunyuan-mode local --hunyuan-version 2.1 --low-vram \
+    --front-image ./hero_3d_ready.png \
+    --output-glb ./out/hero_pbr_raw.glb
+
+  # D) Full Retarget + Jiggle Physics + Meshopt/WebP + Contract QA + Interactive 3D Tuner:
   python scripts/run_local_pipeline.py \
     --input-glb ./hero_rigged.glb \
     --config ./clips_config.json \
     --output-glb ./out/hero_final.glb \
     --jiggle-bones cape_01,cape_02,cape_03 \
     --required-clips Idle,Walk,Attack,Hit,Die \
-    --required-bones pelvis,hand_r,hand_l
+    --weapon-glb ./out/weapon.glb \
+    --tuner-html ./out/hero_tuner.html
 """
 
 import argparse
+import gc
 import os
 import platform
 import shutil
@@ -51,6 +63,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 RETARGET_SCRIPT = SCRIPT_DIR / "retarget_mixamo.py"
 VALIDATOR_SCRIPT = SCRIPT_DIR / "validate_glb_contract.js"
+TUNER_BUILDER_SCRIPT = SCRIPT_DIR / "build_socket_tuner.py"
 
 
 def find_blender(explicit_path: str | None) -> str:
@@ -89,7 +102,8 @@ def find_node() -> str:
 
 def normalize_hf_token(raw_token: str | None) -> str:
     tok = (raw_token or os.environ.get("HF_TOKEN") or "").strip()
-    if tok.startswith("Hf_"):
+    # Fix common mobile autocapitalization ("Hf_..." -> "hf_...")
+    if tok.startswith(("Hf_", "HF_", "hF_")):
         tok = "hf_" + tok[3:]
     if not tok:
         raise SystemExit(
@@ -101,11 +115,24 @@ def normalize_hf_token(raw_token: str | None) -> str:
     return tok
 
 
+def verify_hf_account(tok: str) -> str | None:
+    """Pre-flight check that prints only the authenticated HF username (never the token)."""
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi(token=tok).whoami()
+        uname = info.get("name") or "unknown"
+        print(f"[HF AUTH] Authenticated account: {uname}", flush=True)
+        return uname
+    except Exception as exc:
+        print(f"[HF AUTH] Warning: could not verify token via whoami ({type(exc).__name__})", flush=True)
+        return None
+
+
 def prepare_3d_input_image(src_image: Path, out_rgba: Path | None = None, canvas_size: int = 1024) -> Path:
     """Clean uniform white/grey studio background into a centered 1024x1024 RGBA PNG.
 
-    Prevents rembg from misclassifying mid-grey backgrounds as a floor plane and
-    normalizes aspect ratio & padding for Hunyuan3D-2.1 / TRELLIS.
+    Prevents rembg from misclassifying mid-grey backgrounds as a floor plane,
+    trims stray alpha noise (<10) before cropping, and normalizes aspect ratio & padding.
     """
     try:
         import numpy as np
@@ -118,14 +145,12 @@ def prepare_3d_input_image(src_image: Path, out_rgba: Path | None = None, canvas
     arr = np.array(img, dtype=np.float32)
     H, W = arr.shape[:2]
 
-    # If image already has substantial transparency (>20% transparent pixels), just tight-crop & center
     already_transparent = (arr[:, :, 3] < 20).mean() > 0.20
     if not already_transparent:
         corners = np.array([arr[4, 4, :3], arr[4, W - 5, :3], arr[H - 5, 4, :3], arr[H - 5, W - 5, :3]])
         bg = np.median(corners, axis=0)
         dist = np.linalg.norm(arr[:, :, :3] - bg[None, None, :], axis=2)
 
-        # Border flood-fill removal
         bg_mask = np.zeros((H, W), dtype=bool)
         thresh = 20.0
         q = deque()
@@ -149,23 +174,23 @@ def prepare_3d_input_image(src_image: Path, out_rgba: Path | None = None, canvas
                         bg_mask[ny, nx] = True
                         q.append((ny, nx))
 
-        # Soft 1px feathering on boundary
         alpha = np.where(bg_mask, 0.0, 255.0)
-        # Keep soft transition where dist is close to bg right next to bg_mask
         pad = np.pad(bg_mask, 1, mode="edge")
         nbr = pad[:-2, 1:-1] | pad[2:, 1:-1] | pad[1:-1, :-2] | pad[1:-1, 2:]
         edge = nbr & (~bg_mask)
         alpha = np.where(edge & (dist < 32.0), np.clip((dist - 16.0) / 16.0, 0.0, 1.0) * 255.0, alpha)
         arr[:, :, 3] = alpha
 
+    # Suppress stray near-zero alpha specks so tight crop stays centered on the character
+    arr[:, :, 3] = np.where(arr[:, :, 3] < 10.0, 0.0, arr[:, :, 3])
     cleaned = Image.fromarray(arr.astype(np.uint8), "RGBA")
     bbox = cleaned.getbbox()
     if bbox is None:
         return src_image
     cropped = cleaned.crop(bbox)
     cw, ch = cropped.size
-    target_h = int(canvas_size * 0.90)
-    scale = min(target_h / max(ch, 1), int(canvas_size * 0.90) / max(cw, 1))
+    target_dim = int(canvas_size * 0.90)
+    scale = min(target_dim / max(ch, 1), target_dim / max(cw, 1))
     nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
     resized = cropped.resize((nw, nh), Image.LANCZOS)
 
@@ -179,8 +204,16 @@ def prepare_3d_input_image(src_image: Path, out_rgba: Path | None = None, canvas
     return dst
 
 
-def run_local_hunyuan_gpu(front_image: Path, out_mesh: Path, version: str = "2.1", low_vram: bool = False):
-    """Run local Hunyuan3D-2.1 (native PBR) or 2.0 on an NVIDIA CUDA GPU."""
+def run_local_hunyuan_gpu(
+    front_image: Path,
+    out_mesh: Path,
+    version: str = "2.1",
+    low_vram: bool = False,
+    mv_images: list[Path] | None = None,
+    octree_resolution: int = 256,
+    seed: int = 1234,
+):
+    """Run local Hunyuan3D-2.1 (24GB+ VRAM native PBR) or Hunyuan3D-2mv / 2.0 (8-12GB VRAM)."""
     try:
         import torch
     except ImportError as exc:
@@ -196,23 +229,33 @@ def run_local_hunyuan_gpu(front_image: Path, out_mesh: Path, version: str = "2.1
             "Tip: If you don't have an NVIDIA GPU, use --hunyuan-mode hf with a free HF_TOKEN instead."
         )
 
+    props = torch.cuda.get_device_properties(0)
+    vram_gb = props.total_memory / (1024 ** 3)
     print(
-        f"[LOCAL GPU] Detected {torch.cuda.get_device_name(0)} | Hunyuan3D-{version} (low_vram={low_vram})",
+        f"[LOCAL GPU] Detected {props.name} ({vram_gb:.1f} GB VRAM) | "
+        f"requested Hunyuan3D-{version} (low_vram={low_vram}, views={len(mv_images or []) or 1})",
         flush=True,
     )
 
+    # Automatic VRAM guard: Hunyuan3D-2.1 Paint needs ~21GB VRAM (OOMs on 8-16GB GPUs)
+    if version == "2.1" and vram_gb < 18.0:
+        print(
+            f"[LOCAL GPU] WARNING: {props.name} has {vram_gb:.1f} GB VRAM, which is below Hunyuan3D-2.1's\n"
+            "  21 GB PBR Paint requirement (will OOM). Switching to Hunyuan3D-2.0 / 2mv with --low-vram.\n"
+            "  For native 2.1 PBR without a 24GB GPU, run --hunyuan-mode hf with a free HF_TOKEN.",
+            flush=True,
+        )
+        version = "2.0"
+        low_vram = True
+
     if version == "2.1":
-        # Hunyuan3D-2.1 official repo (https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1)
         try:
             from hy3dshape.pipelines import Hunyuan3DDiTFlowMatchingPipeline
             from textureGenPipeline import Hunyuan3DPaintPipeline, Hunyuan3DPaintConfig
         except ImportError:
-            # Fall back to Hunyuan3D-2 package layout if user installed Hunyuan3D-2
             print(
                 "[LOCAL GPU] Hunyuan3D-2.1 modules (hy3dshape/textureGenPipeline) not found on PYTHONPATH.\n"
-                "  To use Hunyuan3D-2.1 native 2K PBR locally:\n"
-                "    git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git\n"
-                "    cd Hunyuan3D-2.1 && pip install -r requirements.txt\n"
+                "  Install 2.1: git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git\n"
                 "  Trying Hunyuan3D-2 (hy3dgen) fallback...",
                 flush=True,
             )
@@ -224,8 +267,9 @@ def run_local_hunyuan_gpu(front_image: Path, out_mesh: Path, version: str = "2.1
 
         shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
         mesh = shape_pipe(image=str(front_image))[0]
-        if low_vram:
+        if low_vram or vram_gb < 30.0:
             del shape_pipe
+            gc.collect()
             torch.cuda.empty_cache()
 
         conf = Hunyuan3DPaintConfig(max_num_view=6, resolution=512)
@@ -239,81 +283,142 @@ def run_local_hunyuan_gpu(front_image: Path, out_mesh: Path, version: str = "2.1
         print(f"[LOCAL GPU] Exported Hunyuan3D-2.1 PBR mesh: {out_mesh} ({out_mesh.stat().st_size / 1024:.1f} KB)", flush=True)
         return
 
-    # Hunyuan3D-2.0 (`hy3dgen`)
+    # Hunyuan3D-2.0 / 2mv (`hy3dgen`) — supports 8-12GB VRAM & 4-view multi-view!
     try:
         from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
         from hy3dgen.texgen import Hunyuan3DPaintPipeline
     except ImportError as exc:
         raise SystemExit(
-            "Local GPU mode requires Tencent Hunyuan3D-2.1 or Hunyuan3D-2 installed locally:\n"
-            "  # Recommended (2.1 Native PBR):\n"
-            "  git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git\n"
-            "  # Or 2.0:\n"
-            "  git clone https://github.com/Tencent/Hunyuan3D-2.git && cd Hunyuan3D-2 && pip install -e .\n"
+            "Local GPU mode requires Tencent Hunyuan3D-2.1 (24GB+ VRAM) or Hunyuan3D-2 (8-12GB VRAM):\n"
+            "  git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git && cd Hunyuan3D-2 && pip install -e .\n"
             f"Original import error: {exc}"
         )
 
-    shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2", device="cuda")
-    mesh = shape_pipe(image=str(front_image), num_inference_steps=30, octree_resolution=256)[0]
-    if low_vram:
+    use_mv = bool(mv_images and len(mv_images) >= 2)
+    if use_mv:
+        labels = ["front", "back", "left", "right"]
+        mv_dict = {labels[i]: str(p) for i, p in enumerate(mv_images[:4])}
+        print(f"[LOCAL GPU] Loading Hunyuan3D-2mv (multi-view keys: {list(mv_dict.keys())})...", flush=True)
+        shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+            "tencent/Hunyuan3D-2mv",
+            subfolder="hunyuan3d-dit-v2-mv",
+            variant="fp16",
+            device="cuda",
+        )
+        shape_input = mv_dict
+    else:
+        shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2", device="cuda")
+        shape_input = str(front_image)
+
+    if hasattr(shape_pipe, "enable_flashvdm") and low_vram:
+        try:
+            shape_pipe.enable_flashvdm()
+        except Exception:
+            pass
+
+    gen = torch.Generator(device="cuda").manual_seed(seed)
+    mesh = shape_pipe(
+        image=shape_input,
+        num_inference_steps=30,
+        octree_resolution=octree_resolution,
+        num_chunks=8000,
+        generator=gen,
+    )[0]
+
+    if low_vram or vram_gb <= 12.5:
         del shape_pipe
+        gc.collect()
         torch.cuda.empty_cache()
 
     paint_pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2")
+    if (low_vram or vram_gb <= 10.0) and hasattr(paint_pipe, "enable_model_cpu_offload"):
+        try:
+            paint_pipe.enable_model_cpu_offload()
+        except Exception:
+            pass
+
     textured_mesh = paint_pipe(mesh, image=str(front_image))
     out_mesh.parent.mkdir(parents=True, exist_ok=True)
     textured_mesh.export(str(out_mesh))
-    print(f"[LOCAL GPU] Exported Hunyuan3D-2.0 PBR mesh: {out_mesh} ({out_mesh.stat().st_size / 1024:.1f} KB)", flush=True)
+    tag = "Hunyuan3D-2mv" if use_mv else "Hunyuan3D-2.0"
+    print(f"[LOCAL GPU] Exported {tag} mesh: {out_mesh} ({out_mesh.stat().st_size / 1024:.1f} KB)", flush=True)
 
 
-def run_hf_hunyuan(front_image: Path, out_mesh: Path, hf_token: str | None, space: str, use_rembg: bool):
+def run_hf_hunyuan(
+    front_image: Path,
+    out_mesh: Path,
+    hf_token: str | None,
+    space: str,
+    use_rembg: bool,
+    octree_resolution: int = 256,
+    seed: int = 1234,
+):
     """Call tencent/Hunyuan3D-2.1 Space via gradio_client using HF_TOKEN."""
     try:
         from gradio_client import Client, handle_file
     except ImportError:
-        raise SystemExit("Error: gradio_client not installed. Run: pip install gradio_client pillow numpy")
+        raise SystemExit("Error: gradio_client not installed. Run: pip install gradio_client huggingface_hub pillow numpy")
 
     tok = normalize_hf_token(hf_token)
-    print(f"[HF SPACE] Calling {space} /generation_all (check_box_rembg={use_rembg})...", flush=True)
+    account = verify_hf_account(tok)
+    print(f"[HF SPACE] Calling {space} /generation_all (check_box_rembg={use_rembg}, octree={octree_resolution}, seed={seed})...", flush=True)
     client = Client(space, token=tok, verbose=False)
-    res = client.predict(
-        image=handle_file(str(front_image)),
-        mv_image_front=None,
-        mv_image_back=None,
-        mv_image_left=None,
-        mv_image_right=None,
-        steps=30,
-        guidance_scale=5.0,
-        seed=42,
-        octree_resolution=256,
-        check_box_rembg=use_rembg,
-        num_chunks=8000,
-        randomize_seed=False,
-        api_name="/generation_all",
-    )
+    try:
+        res = client.predict(
+            image=handle_file(str(front_image)),
+            mv_image_front=None,
+            mv_image_back=None,
+            mv_image_left=None,
+            mv_image_right=None,
+            steps=30,
+            guidance_scale=5.0,
+            seed=seed,
+            octree_resolution=octree_resolution,
+            check_box_rembg=use_rembg,
+            num_chunks=8000,
+            randomize_seed=False,
+            api_name="/generation_all",
+        )
+    except Exception as exc:
+        msg = str(exc)
+        if "ZeroGPU quota" in msg or "exceeded" in msg.lower():
+            raise SystemExit(
+                f"\n[HF QUOTA EXCEEDED] Account '{account or 'unknown'}' hit the free ZeroGPU quota:\n"
+                f"  {msg}\n\n"
+                "Why this happens:\n"
+                "  - Free HF accounts get 300s/day PER ACCOUNT (creating a new token on the same account shares quota).\n"
+                "  - Hunyuan3D-2.1 /generation_all checks for >=270s remaining before starting -> 1 run/24h per free account.\n\n"
+                "Next steps (zero silent fallbacks):\n"
+                "  1. Use a Read token from a DIFFERENT free HF account (or wait for the 24h reset).\n"
+                "  2. Generate the .glb in the free Tripo3D / Meshy web UI and pass --hunyuan-mode skip --input-glb <file.glb>.\n"
+                "  3. On an NVIDIA GPU PC (8GB+ VRAM), run --hunyuan-mode local --hunyuan-version 2.0 --low-vram (unlimited)."
+            )
+        raise
+
     item = res[1]
     src = item["value"] if isinstance(item, dict) and "value" in item else item
     out_mesh.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, out_mesh)
-    print(f"[HF SPACE] Downloaded PBR mesh: {out_mesh} ({out_mesh.stat().st_size / 1024:.1f} KB)", flush=True)
+    print(f"[HF SPACE] Downloaded native 2K PBR mesh: {out_mesh} ({out_mesh.stat().st_size / 1024:.1f} KB)", flush=True)
 
 
-def run_hf_trellis(front_image: Path, mv_images: list[Path], out_mesh: Path, hf_token: str | None):
+def run_hf_trellis(front_image: Path, mv_images: list[Path], out_mesh: Path, hf_token: str | None, seed: int = 42):
     """Call trellis-community/TRELLIS Space (~30s fast fallback, supports single or 4-view)."""
     try:
         from gradio_client import Client, handle_file
     except ImportError:
-        raise SystemExit("Error: gradio_client not installed. Run: pip install gradio_client pillow numpy")
+        raise SystemExit("Error: gradio_client not installed. Run: pip install gradio_client huggingface_hub pillow numpy")
 
     tok = normalize_hf_token(hf_token)
-    print(f"[HF TRELLIS] Calling trellis-community/TRELLIS (views={max(1, len(mv_images))})...", flush=True)
+    verify_hf_account(tok)
+    print(f"[HF TRELLIS] Calling trellis-community/TRELLIS (views={max(1, len(mv_images))}, seed={seed})...", flush=True)
     client = Client("trellis-community/TRELLIS", token=tok, verbose=False)
     client.predict(api_name="/start_session")
     multi = [{"image": handle_file(str(p))} for p in mv_images] if mv_images else []
     res = client.predict(
         image=handle_file(str(front_image)),
         multiimages=multi,
-        seed=42,
+        seed=seed,
         ss_guidance_strength=7.5,
         ss_sampling_steps=12,
         slat_guidance_strength=3.0,
@@ -332,38 +437,37 @@ def run_hf_trellis(front_image: Path, mv_images: list[Path], out_mesh: Path, hf_
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Local PC Runner (Windows/macOS/Linux, GPU/CPU) for 3D Character Mocap Pipeline"
+        description="Cross-platform Runner (Gemini Sandbox / Windows / macOS / Linux) for 3D Character Mocap Pipeline"
     )
     parser.add_argument(
         "--hunyuan-mode",
         choices=["skip", "local", "hf", "trellis"],
         default="skip",
-        help="skip: retarget --input-glb; local: local NVIDIA GPU Hunyuan3D; hf: HF Space Hunyuan3D-2.1; trellis: fast TRELLIS HF Space",
+        help="skip: retarget --input-glb; hf: free HF ZeroGPU Hunyuan3D-2.1; local: local NVIDIA GPU; trellis: ~30s fast HF Space",
     )
-    parser.add_argument("--hunyuan-version", choices=["2.1", "2.0"], default="2.1", help="Local GPU Hunyuan3D version (default: 2.1)")
+    parser.add_argument("--hunyuan-version", choices=["2.1", "2.0"], default="2.1", help="Local GPU Hunyuan3D version (2.1 needs 24GB+; 2.0/2mv fits 8-12GB)")
     parser.add_argument("--space", type=str, default="tencent/Hunyuan3D-2.1", help="HF Space ID for --hunyuan-mode hf")
-    parser.add_argument("--front-image", type=str, help="1:1 pure-white front A-pose image for local|hf|trellis")
-    parser.add_argument("--mv-images", type=str, default="", help="Optional comma-separated multi-view images for --hunyuan-mode trellis")
+    parser.add_argument("--front-image", type=str, help="1:1 pure-white or transparent front T-pose/A-pose image")
+    parser.add_argument("--mv-images", type=str, default="", help="Optional comma-separated 4-view images (front,back,left,right) for local 2mv or trellis")
+    parser.add_argument("--octree-resolution", type=int, default=256, help="Marching cubes resolution (default: 256, recommended for 8GB GPU & ZeroGPU)")
+    parser.add_argument("--seed", type=int, default=1234, help="Random seed for reproducible 3D generation (default: 1234)")
     parser.add_argument("--prep-only", action="store_true", help="Only run automatic RGBA 1024x1024 cutout pre-processing and exit")
     parser.add_argument("--no-auto-cutout", action="store_true", help="Skip automatic background removal pre-processing")
-    parser.add_argument("--low-vram", action="store_true", help="Unload shape model before texture stage on 8-12GB GPUs")
+    parser.add_argument("--low-vram", action="store_true", help="Unload shape model before texture stage & enable CPU offload on 8-12GB GPUs")
     parser.add_argument("--hf-token", type=str, default=None, help="Optional HF Read token (or set HF_TOKEN env var)")
     parser.add_argument("--input-glb", type=str, help="Path to rigged GLB (required when --hunyuan-mode skip)")
     parser.add_argument("--config", type=str, default=None, help="Path to clips_config.json (required when --hunyuan-mode skip)")
     parser.add_argument("--output-glb", type=str, default="./out/character_final.glb", help="Path to output GLB")
     parser.add_argument("--jiggle-bones", type=str, default="", help="Comma-separated cape/skirt/tail bones")
-    parser.add_argument(
-        "--jiggle-addon-dir",
-        type=str,
-        default=None,
-        help="Parent BLENDER_USER_SCRIPTS directory containing addons/jiggle_physics",
-    )
+    parser.add_argument("--jiggle-addon-dir", type=str, default=None, help="Parent BLENDER_USER_SCRIPTS directory containing addons/jiggle_physics")
     parser.add_argument("--blender", type=str, default=None, help="Explicit path to Blender 4.2+ executable")
     parser.add_argument("--gltf-transform", type=str, default=None, help="Explicit path to gltf-transform CLI")
     parser.add_argument("--no-optimize", action="store_true", help="Skip Meshopt/WebP compression")
     parser.add_argument("--required-clips", type=str, default="", help="Comma-separated clips for GLB contract check")
     parser.add_argument("--required-bones", type=str, default="pelvis,hand_r,hand_l", help="Comma-separated required bones")
     parser.add_argument("--min-rot-bones", type=int, default=6, help="Minimum active rotation channels per clip")
+    parser.add_argument("--weapon-glb", type=str, default=None, help="Optional weapon .glb to bundle into the interactive 3D socket tuner")
+    parser.add_argument("--tuner-html", type=str, default=None, help="Optional output path to auto-build interactive 3D Weapon Socket Tuner HTML")
     return parser.parse_args()
 
 
@@ -388,17 +492,36 @@ def main():
             clean_img = prepare_3d_input_image(src_img)
             use_rembg = False
 
+        mv_list = [
+            prepare_3d_input_image(Path(p.strip()).resolve()) if not args.no_auto_cutout else Path(p.strip()).resolve()
+            for p in args.mv_images.split(",") if p.strip()
+        ]
+
         if args.hunyuan_mode == "local":
-            run_local_hunyuan_gpu(clean_img, out_glb, version=args.hunyuan_version, low_vram=args.low_vram)
+            run_local_hunyuan_gpu(
+                clean_img,
+                out_glb,
+                version=args.hunyuan_version,
+                low_vram=args.low_vram,
+                mv_images=mv_list,
+                octree_resolution=args.octree_resolution,
+                seed=args.seed,
+            )
         elif args.hunyuan_mode == "hf":
-            run_hf_hunyuan(clean_img, out_glb, args.hf_token, space=args.space, use_rembg=use_rembg)
+            run_hf_hunyuan(
+                clean_img,
+                out_glb,
+                args.hf_token,
+                space=args.space,
+                use_rembg=use_rembg,
+                octree_resolution=args.octree_resolution,
+                seed=args.seed,
+            )
         else:
-            mv_list = [prepare_3d_input_image(Path(p.strip()).resolve()) if not args.no_auto_cutout else Path(p.strip()).resolve()
-                       for p in args.mv_images.split(",") if p.strip()]
-            run_hf_trellis(clean_img, mv_list, out_glb, args.hf_token)
+            run_hf_trellis(clean_img, mv_list, out_glb, args.hf_token, seed=args.seed)
 
         print(
-            f"[DONE] Generated raw PBR mesh at: {out_glb}\n"
+            f"[DONE] Generated raw 3D mesh at: {out_glb}\n"
             "Next: Rig it in Blender (or Mixamo Auto-Rigger) and run with --hunyuan-mode skip --input-glb <rigged.glb> --config <clips_config.json>."
         )
         return
@@ -441,6 +564,20 @@ def main():
         val_cmd.extend(["--clips", args.required_clips, "--strict-clips"])
     print(f"[QA] {' '.join(val_cmd)}", flush=True)
     subprocess.run(val_cmd, check=True)
+
+    if args.tuner_html:
+        tuner_out = Path(args.tuner_html).resolve()
+        tuner_cmd = [
+            sys.executable, str(TUNER_BUILDER_SCRIPT),
+            "--char-glb", str(out_glb),
+            "--output-html", str(tuner_out),
+            "--prepare-web",
+            "--blender", blender_bin,
+        ]
+        if args.weapon_glb:
+            tuner_cmd.extend(["--weapon-glb", str(Path(args.weapon_glb).resolve())])
+        print(f"[TUNER] {' '.join(tuner_cmd)}", flush=True)
+        subprocess.run(tuner_cmd, check=True)
 
 
 if __name__ == "__main__":

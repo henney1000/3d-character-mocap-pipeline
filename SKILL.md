@@ -4,7 +4,17 @@ description: Free end-to-end 2D-to-3D game character pipeline runnable directly 
 ---
 # 3D Character & Mocap Pipeline (Free End-to-End Stack)
 
-Build production-ready, rigged, motion-captured, physics-baked, weapon-aligned, and compressed 3D game characters (`.glb`) using a 100% free toolchain runnable directly inside Gemini **or locally on your own PC (Windows / macOS / Linux, NVIDIA GPU or CPU)** with headless Blender 4.2 LTS, zero paid software (no Maya, MotionBuilder, or Substance), and **no mandatory API keys**.
+## Flagship Scenario: Zero-PC, 100% Free Execution Inside AI Agent Apps (Gemini App, etc.)
+
+**The #1 advantage of this skill is running the entire 2D-to-3D game character pipeline for $0 directly inside an AI agent sandbox (like the Gemini App — even from a phone or lightweight laptop) with ZERO local GPU, ZERO Blender install, and ZERO paid DCC software (no Maya, MotionBuilder, or Substance).**
+
+Inside Gemini or any sandbox-enabled AI agent, one conversation takes you all the way from:
+1. **2D Concept (or existing T-pose / A-pose art)** → mandatory user confirmation gate
+2. **Free Cloud Native 2K PBR 3D Mesh** (`tencent/Hunyuan3D-2.1` via free HF ZeroGPU or 0-token free browser `.glb` upload)
+3. **Headless Blender 4.2 Rigging, Mixamo Mocap Retargeting, Verlet Cloth/Tail Physics & Mobile Meshopt/WebP Compression** (`~640–800 KB`, 12K tris, 1 draw call, 60 fps mobile)
+4. **Live Interactive 3D Weapon Socket & Transform Tuner** rendered directly inside **Gemini Canvas** (preview animations, drag/rotate weapons on `hand_r`, copy exact transforms, and download the production `.glb`)
+
+When unlimited offline batch runs or local GPU inference are needed, the exact same `scripts/run_local_pipeline.py` also runs on **Windows / macOS / Linux PCs** (with automatic 8GB VRAM guard for `Hunyuan3D-2mv` 4-view, pre-flight HF account/quota verification, and one-step `--tuner-html` generation).
 
 For full copy-paste examples (Gemini turnaround prompts, local GPU PC setup, Mixamo clip catalog, complete `clips_config.json` templates, Three.js runtime loader, interactive Weapon Socket Tuner usage, and troubleshooting), read `references/usage_guide.md`.
 
@@ -52,7 +62,9 @@ python scripts/run_local_pipeline.py \
   --output-glb ./out/character_final.glb \
   --jiggle-bones cape_01,cape_02,cape_03 \
   --jiggle-addon-dir ./blender_scripts \
-  --required-clips Idle,Walk,Attack,Slam,Hit,Die
+  --required-clips Idle,Walk,Attack,Slam,Hit,Die \
+  --weapon-glb ./out/weapon.glb \
+  --tuner-html ./out/weapon_socket_tuner.html
 ```
 
 One-line 3D PBR mesh generation directly from your PC (auto-cleans background to `1024x1024` RGBA):
